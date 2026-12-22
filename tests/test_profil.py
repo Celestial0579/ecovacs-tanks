@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Generator
 import dataclasses
 import importlib
+import threading
 from unittest.mock import AsyncMock, patch
 
 from deebot_client import hardware
@@ -122,6 +123,31 @@ async def test_toter_zwischenspeicher_wird_erkannt() -> None:
     _ok, _originale, erweitert = _erweitern()
     with patch.object(hardware, "_DEVICES", {}):
         assert await _nicht_ausgeliefert(erweitert) == [KLASSE]
+
+
+async def test_umbenannte_abfrage_wird_erkannt(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Benennt deebot-client get_static_device_info um, muss die Warnung trotzdem kommen."""
+    _ok, _originale, erweitert = _erweitern()
+    monkeypatch.delattr(hardware, "get_static_device_info")
+    assert await _nicht_ausgeliefert(erweitert) == [KLASSE]
+
+
+async def test_synchrone_abfrage_blockiert_die_loop_nicht() -> None:
+    """Eine kuenftig synchrone get_static_device_info importiert womoeglich - nie in der Loop."""
+    _ok, _originale, erweitert = _erweitern()
+    loop_faden = threading.get_ident()
+    faeden: list[int] = []
+
+    def synchron(klasse: str) -> object:
+        faeden.append(threading.get_ident())
+        return hardware._DEVICES.get(klasse)
+
+    with patch.object(hardware, "get_static_device_info", synchron):
+        assert await _nicht_ausgeliefert(erweitert) == []
+        hardware._DEVICES[KLASSE] = dataclasses.replace(erweitert[KLASSE])
+        assert await _nicht_ausgeliefert(erweitert) == [KLASSE]
+    assert len(faeden) == 2
+    assert loop_faden not in faeden
 
 
 def test_ohne_zwischenspeicher() -> None:

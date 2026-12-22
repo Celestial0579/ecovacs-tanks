@@ -99,6 +99,7 @@ Voll-/Leer-Zustaende meldet das Geraet nur als Fehlercode (301/302/312/...).
 
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 import importlib
 import inspect
@@ -306,16 +307,25 @@ async def _nicht_ausgeliefert(erweitert: dict[str, Any]) -> list[str]:
     einen Zwischenspeicher, den die Bibliothek nicht mehr liest, faellt das hier auf statt
     still zu scheitern (siehe "Grenzen" im Modulkopf). Steht das Profil im Zwischenspeicher,
     antwortet die Bibliothek aus ihm, ohne etwas zu importieren.
+
+    Fehlt get_static_device_info ganz (umbenannt), gilt keine Klasse als ausgeliefert -
+    sonst bliebe die Warnung genau dann still aus. Ist die Funktion synchron, laeuft sie
+    im Executor: bei totem Zwischenspeicher importiert sie das Profilmodul, und das
+    blockierte sonst die Event-Loop.
     """
     from deebot_client import hardware
 
     abrufen = getattr(hardware, "get_static_device_info", None)
     if abrufen is None:
         return sorted(erweitert)
+    synchron = not inspect.iscoroutinefunction(abrufen)
     fehlt = []
     for klasse, profil in erweitert.items():
         try:
-            geliefert = abrufen(klasse)
+            if synchron:
+                geliefert = await asyncio.get_running_loop().run_in_executor(None, abrufen, klasse)
+            else:
+                geliefert = abrufen(klasse)
             if inspect.isawaitable(geliefert):
                 geliefert = await geliefert
         except Exception:  # noqa: BLE001 - darf HA nicht mitreissen
@@ -426,8 +436,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             )
         if fehlt := await _nicht_ausgeliefert(erweitert):
             _LOGGER.warning(
-                "deebot-client liefert fuer %s nicht das ergaenzte Profil - die Bibliothek hat "
-                "sich geaendert. Die zusaetzlichen Sensoren und Stationstasten bleiben aus.",
+                "deebot-client liefert fuer %s nicht das ergaenzte Profil. Meist hat sich die "
+                "Bibliothek geaendert; selten hat Ecovacs das Profil beim Start erneut "
+                "ueberschrieben, dann hilft ein Neustart. Die zusaetzlichen Sensoren und "
+                "Stationstasten bleiben bis dahin aus.",
                 ", ".join(fehlt),
             )
         if laden or verloren:
