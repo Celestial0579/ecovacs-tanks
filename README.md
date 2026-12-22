@@ -41,11 +41,16 @@ nicht ableiten, was die API hergibt. Es hilft nur Ausprobieren.
 `getLifeSpan` fragt **alle** Komponenten in **einem** Aufruf ab. Ist auch nur
 eine nicht unterstuetzte dabei, weist das Geraet die **gesamte** Anfrage
 zurueck — dann stehen auch Buerste, Filter und Seitenbuerste auf `unknown`.
-Eine falsch eingetragene Komponente kostet also nicht nur sich selbst, sondern
-die funktionierenden gleich mit.
 
-Deshalb: **nur eintragen, was nachweislich antwortet**, und jede Ergaenzung
-**einzeln** pruefen.
+Deshalb bleibt die Originalabfrage des Profils unveraendert, und jede
+Ergaenzung bekommt eine **eigene** `getLifeSpan`-Abfrage. Lehnt ein anderes
+Geraet derselben Klasse eine Ergaenzung ab, faellt nur diese auf `unknown`;
+Buerste, Filter und Seitenbuerste antworten weiter. Bis einschliesslich 1.1.1
+lief alles in einer Abfrage, dort kostete eine falsch eingetragene Komponente
+auch die funktionierenden.
+
+Trotzdem gilt: **nur eintragen, was nachweislich antwortet**, und jede
+Ergaenzung **einzeln** pruefen.
 
 ### Zweite Falle: Reihenfolge beim Start
 
@@ -62,6 +67,14 @@ und schreibt es **erst danach** hinein. Laeuft das zeitgleich mit dieser
 Integration, ueberschreibt Ecovacs das erweiterte Profil mit dem Original. Seit
 1.1.1 wird deshalb nach dem Start nachgesehen: Liegt nicht mehr das erweiterte
 Profil im Zwischenspeicher, wird es erneut eingesetzt und Ecovacs neu geladen.
+
+Danach wird ueber denselben Weg wie Ecovacs (`get_static_device_info`)
+abgefragt, ob das ergaenzte Profil wirklich ankommt. Kommt es nicht an, steht
+die Warnung *deebot-client liefert fuer … nicht das ergaenzte Profil* im
+Protokoll. Meist hat dann ein Update von `deebot-client` den Zwischenspeicher
+umgebaut oder die Funktion umbenannt; selten hat Ecovacs das Profil genau in
+diesem Moment noch einmal ueberschrieben, dann hilft ein Neustart. Die
+zusaetzlichen Sensoren und Stationstasten fehlen bis dahin.
 
 ### Mindestfassung
 
