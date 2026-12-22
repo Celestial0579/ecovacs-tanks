@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Generator
 import dataclasses
 import importlib
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 from deebot_client import hardware
 from deebot_client.commands import StationAction
@@ -22,6 +22,7 @@ from custom_components.ecovacs_tanks import (
     STATIONSAKTIONEN,
     _URZUSTAENDE,
     _erweitere,
+    _nicht_ausgeliefert,
     _wiederherstellen,
     _zuruecksetzen,
 )
@@ -109,6 +110,20 @@ def test_ueberschriebenes_profil_wird_wiederhergestellt() -> None:
     assert _wiederherstellen(erweitert) == []
 
 
+async def test_bibliothek_liefert_das_ergaenzte_profil() -> None:
+    """Derselbe Weg wie Ecovacs: schlägt fehl, sobald deebot-client den Zwischenspeicher umbaut."""
+    _ok, _originale, erweitert = _erweitern()
+    assert await hardware.get_static_device_info(KLASSE) is erweitert[KLASSE]
+    assert await _nicht_ausgeliefert(erweitert) == []
+
+
+async def test_toter_zwischenspeicher_wird_erkannt() -> None:
+    """Liest die Bibliothek einen anderen Zwischenspeicher, darf der Eingriff nicht still scheitern."""
+    _ok, _originale, erweitert = _erweitern()
+    with patch.object(hardware, "_DEVICES", {}):
+        assert await _nicht_ausgeliefert(erweitert) == [KLASSE]
+
+
 def test_ohne_zwischenspeicher() -> None:
     with patch.object(hardware, "_DEVICES", None):
         ok, meldung, neu_laden = _erweitere(KLASSE, ("DUST_BAG",), (), {}, {})
@@ -169,3 +184,14 @@ async def test_urzustand_nach_gescheitertem_setup(hass: HomeAssistant) -> None:
         assert await hass.config_entries.async_remove(zweiter.entry_id)
         await hass.async_block_till_done()
     assert hardware._DEVICES[KLASSE] is vorher
+
+
+async def test_warnung_wenn_der_eingriff_nicht_greift(hass: HomeAssistant, caplog: pytest.LogCaptureFixture) -> None:
+    eintrag = MockConfigEntry(domain=DOMAIN, data={})
+    eintrag.add_to_hass(hass)
+    with patch.object(hardware, "get_static_device_info", AsyncMock(return_value=None)):
+        assert await hass.config_entries.async_setup(eintrag.entry_id)
+        await hass.async_block_till_done()
+    assert f"deebot-client liefert fuer {KLASSE} nicht das ergaenzte Profil" in caplog.text
+    assert await hass.config_entries.async_remove(eintrag.entry_id)
+    await hass.async_block_till_done()

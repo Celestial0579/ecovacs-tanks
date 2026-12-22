@@ -85,6 +85,13 @@ deebot-client umbenannt oder umgebaut, greift der Eingriff nicht mehr. Dieser
 Fall wird erkannt und ins Protokoll geschrieben - er darf NICHT still
 fehlschlagen, sonst fehlen die Sensoren wieder und niemand merkt es.
 
+Erkannt wird das auf zwei Wegen: Fehlt `_DEVICES`, meldet das schon
+_erweitere. Liest die Bibliothek den Zwischenspeicher nicht mehr (etwa nach
+einem Umbau, der `_DEVICES` stehen laesst), faellt das erst beim Abruf auf.
+Deshalb fragt _nicht_ausgeliefert nach dem Eingriff ueber denselben Weg wie
+Ecovacs - `get_static_device_info()` - und warnt, wenn dort nicht das
+ergaenzte Profil ankommt.
+
 Die gelieferten Werte sind Schaetzungen aus der Nutzung (Prozent Restlaufzeit),
 keine gemessenen Fuellstaende. Ein echter Pegel existiert in der Hardware nicht;
 Voll-/Leer-Zustaende meldet das Geraet nur als Fehlercode (301/302/312/...).
@@ -94,6 +101,7 @@ from __future__ import annotations
 
 import dataclasses
 import importlib
+import inspect
 import logging
 from typing import Any
 
@@ -291,6 +299,33 @@ def _wiederherstellen(erweitert: dict[str, Any]) -> list[str]:
 
 
 
+async def _nicht_ausgeliefert(erweitert: dict[str, Any]) -> list[str]:
+    """Klassen, fuer die deebot-client NICHT das ergaenzte Profil ausliefert.
+
+    Fragt ueber denselben Weg wie Ecovacs (get_static_device_info). Schreibt _erweitere in
+    einen Zwischenspeicher, den die Bibliothek nicht mehr liest, faellt das hier auf statt
+    still zu scheitern (siehe "Grenzen" im Modulkopf). Steht das Profil im Zwischenspeicher,
+    antwortet die Bibliothek aus ihm, ohne etwas zu importieren.
+    """
+    from deebot_client import hardware
+
+    abrufen = getattr(hardware, "get_static_device_info", None)
+    if abrufen is None:
+        return sorted(erweitert)
+    fehlt = []
+    for klasse, profil in erweitert.items():
+        try:
+            geliefert = abrufen(klasse)
+            if inspect.isawaitable(geliefert):
+                geliefert = await geliefert
+        except Exception:  # noqa: BLE001 - darf HA nicht mitreissen
+            _LOGGER.debug("get_static_device_info(%s) scheiterte", klasse, exc_info=True)
+            geliefert = None
+        if geliefert is not profil:
+            fehlt.append(klasse)
+    return sorted(fehlt)
+
+
 def _zuruecksetzen(originale: dict[str, Any]) -> None:
     """Profile in den Urzustand bringen und die gemerkten Urzustaende leeren. Laeuft im Executor."""
     from deebot_client import hardware
@@ -388,6 +423,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             _LOGGER.warning(
                 "Profil %s wurde beim Start ueberschrieben - erneut ergaenzt, Ecovacs wird neu geladen",
                 ", ".join(verloren),
+            )
+        if fehlt := await _nicht_ausgeliefert(erweitert):
+            _LOGGER.warning(
+                "deebot-client liefert fuer %s nicht das ergaenzte Profil - die Bibliothek hat "
+                "sich geaendert. Die zusaetzlichen Sensoren und Stationstasten bleiben aus.",
+                ", ".join(fehlt),
             )
         if laden or verloren:
             await _ecovacs_neu_laden(hass)
