@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Generator
 import dataclasses
+import importlib
 from unittest.mock import patch
 
 from deebot_client import hardware
@@ -46,10 +47,14 @@ def test_profil_wird_ergaenzt() -> None:
     caps = hardware._DEVICES[KLASSE].capabilities
     erwartet = {LifeSpan.BRUSH, LifeSpan.FILTER, LifeSpan.SIDE_BRUSH, LifeSpan.DUST_BAG, LifeSpan.ROUND_MOP, LifeSpan.UNIT_CARE}
     assert set(caps.life_span.types) == erwartet
-    # Eine einzige Abfrage mit allen Komponenten (siehe die Falle im Modulkopf).
-    abfrage = caps.life_span.get[0]
-    assert len(caps.life_span.get) == 1
-    assert set(abfrage._args) == {t.value for t in erwartet}
+    # Originalabfrage unverändert, jede Ergänzung in einer eigenen Abfrage (siehe die Falle im
+    # Modulkopf): eine abgelehnte Ergänzung reißt so nichts anderes mit.
+    original = importlib.import_module(f"deebot_client.hardware.{KLASSE}").get_device_info().capabilities
+    abfragen = [list(abfrage._args) for abfrage in caps.life_span.get]
+    assert abfragen[: len(original.life_span.get)] == [list(a._args) for a in original.life_span.get]
+    ergaenzt = abfragen[len(original.life_span.get) :]
+    assert sorted(ergaenzt) == sorted([[t.value] for t in (LifeSpan.DUST_BAG, LifeSpan.ROUND_MOP, LifeSpan.UNIT_CARE)])
+    assert {wert for abfrage in abfragen for wert in abfrage} == {t.value for t in erwartet}
     assert set(caps.station.action.types) == {StationAction.EMPTY_DUSTBIN, StationAction.DRY_MOP, StationAction.CLEAN_BASE}
     assert originale == {KLASSE: None}
     assert erweitert[KLASSE] is hardware._DEVICES[KLASSE]

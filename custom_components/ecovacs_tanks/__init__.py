@@ -48,6 +48,12 @@ Eine falsch eingetragene Komponente kostet also nicht nur sich selbst, sondern
 die funktionierenden gleich mit. Deshalb hier NUR eintragen, was nachweislich
 antwortet, und jede Ergaenzung EINZELN pruefen.
 
+Zur Schadensbegrenzung bleibt die Originalabfrage des Profils unveraendert, und
+jede Ergaenzung bekommt eine EIGENE `getLifeSpan`-Abfrage. Lehnt ein anderes
+Geraet derselben Klasse eine Ergaenzung ab, faellt nur diese auf `unknown`;
+Buerste, Filter und Seitenbuerste antworten weiter. deebot-client fuehrt alle
+Abfragen einer Faehigkeit aus und faengt Fehler je Abfrage ab.
+
 Stationsfaehigkeit (15.09.2026 ergaenzt)
 ----------------------------------------
 Das Profil hatte gar keine `station`-Faehigkeit, deshalb fehlten in HA die drei
@@ -105,8 +111,8 @@ DOMAIN = "ecovacs_tanks"
 # Geraeteklasse -> zusaetzlich anzumeldende Verschleiss-/Verbrauchskomponenten.
 #
 # NUR eintragen, was das Geraet nachweislich beantwortet. Siehe die Falle im
-# Modulkopf: eine einzige nicht unterstuetzte Komponente legt die Abfrage
-# ALLER Komponenten lahm.
+# Modulkopf: eine einzige nicht unterstuetzte Komponente legt die Abfrage, in
+# der sie steht, komplett lahm. Jede Ergaenzung bekommt deshalb eine eigene.
 #
 # Die Namen muessen in deebot_client.events.LifeSpan existieren UND in
 # homeassistant.components.ecovacs.const.SUPPORTED_LIFESPANS stehen,
@@ -221,11 +227,14 @@ def _erweitere(
             neu.append(wert)
 
     if neu:
-        alle = vorhanden + tuple(neu)
+        # Originalabfrage behalten, jede Ergaenzung einzeln abfragen (siehe Modulkopf):
+        # eine abgelehnte Ergaenzung reisst so weder die Standardteile noch die
+        # anderen Ergaenzungen mit.
+        abfragen = [*caps.life_span.get, *(GetLifeSpan([wert]) for wert in neu)]
         caps = dataclasses.replace(
             caps,
             life_span=dataclasses.replace(
-                caps.life_span, types=alle, get=[GetLifeSpan(list(alle))]
+                caps.life_span, types=vorhanden + tuple(neu), get=abfragen
             ),
         )
         teile.append("Verbrauchsteile " + ", ".join(x.name for x in neu))
