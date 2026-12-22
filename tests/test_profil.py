@@ -13,12 +13,14 @@ from deebot_client.events import LifeSpan
 from pytest_homeassistant_custom_component.common import MockConfigEntry
 import pytest
 
+from homeassistant.config_entries import ConfigEntryState, OperationNotAllowed
 from homeassistant.core import HomeAssistant
 
 from custom_components.ecovacs_tanks import (
     DOMAIN,
     ERWEITERUNGEN,
     STATIONSAKTIONEN,
+    _URZUSTAENDE,
     _erweitere,
     _wiederherstellen,
     _zuruecksetzen,
@@ -30,8 +32,10 @@ KLASSE = "z4lvk7"
 @pytest.fixture(autouse=True)
 def leerer_zwischenspeicher() -> Generator[None]:
     hardware._DEVICES.clear()
+    _URZUSTAENDE.clear()
     yield
     hardware._DEVICES.clear()
+    _URZUSTAENDE.clear()
 
 
 def _erweitern() -> tuple[tuple, dict, dict]:
@@ -86,6 +90,16 @@ def test_zuruecksetzen_entfernt_den_eintrag() -> None:
     assert KLASSE not in hardware._DEVICES
 
 
+def test_urzustand_ueberlebt_gescheitertes_setup() -> None:
+    """Scheitert ein Setup ohne Entladen, gilt beim nächsten Versuch nicht das erweiterte Profil als Urzustand."""
+    args = (KLASSE, ERWEITERUNGEN[KLASSE], STATIONSAKTIONEN[KLASSE], _URZUSTAENDE)
+    _erweitere(*args, {})  # erster Versuch, danach SETUP_ERROR ohne async_unload_entry
+    _erweitere(*args, {})  # zweiter Versuch findet das erweiterte Profil vor
+    _zuruecksetzen(_URZUSTAENDE)
+    assert KLASSE not in hardware._DEVICES
+    assert _URZUSTAENDE == {}
+
+
 def test_ueberschriebenes_profil_wird_wiederhergestellt() -> None:
     _ok, _originale, erweitert = _erweitern()
     # Ecovacs schreibt nach seinem Import das Original hinein (Wettlauf beim Start).
@@ -110,3 +124,48 @@ async def test_einrichten_und_entfernen(hass: HomeAssistant) -> None:
     assert await hass.config_entries.async_remove(eintrag.entry_id)
     await hass.async_block_till_done()
     assert KLASSE not in hardware._DEVICES
+
+
+async def test_neuladen_wird_nur_eingeplant(hass: HomeAssistant) -> None:
+    """Ein scheiterndes Neuladen des Ecovacs-Eintrags darf das eigene Setup nicht mitreißen."""
+    ecovacs = MockConfigEntry(domain="ecovacs", data={}, state=ConfigEntryState.LOADED)
+    ecovacs.add_to_hass(hass)
+    # Profil schon aufgelöst: Ecovacs war schneller, ein Neuladen ist fällig.
+    hardware._DEVICES[KLASSE] = importlib.import_module(f"deebot_client.hardware.{KLASSE}").get_device_info()
+    vorher = hardware._DEVICES[KLASSE]
+    eintrag = MockConfigEntry(domain=DOMAIN, data={})
+    eintrag.add_to_hass(hass)
+    with (
+        patch.object(hass.config_entries, "async_reload", side_effect=OperationNotAllowed) as neu_laden,
+        patch.object(hass.config_entries, "async_schedule_reload") as einplanen,
+    ):
+        assert await hass.config_entries.async_setup(eintrag.entry_id)
+        await hass.async_block_till_done()
+        assert eintrag.state is ConfigEntryState.LOADED
+        einplanen.assert_called_with(ecovacs.entry_id)
+        neu_laden.assert_not_called()
+        assert await hass.config_entries.async_remove(eintrag.entry_id)
+        await hass.async_block_till_done()
+    assert hardware._DEVICES[KLASSE] is vorher
+
+
+async def test_urzustand_nach_gescheitertem_setup(hass: HomeAssistant) -> None:
+    """Nach einem gescheiterten Setup stellt das Entfernen trotzdem das echte Original her."""
+    ecovacs = MockConfigEntry(domain="ecovacs", data={}, state=ConfigEntryState.LOADED)
+    ecovacs.add_to_hass(hass)
+    hardware._DEVICES[KLASSE] = importlib.import_module(f"deebot_client.hardware.{KLASSE}").get_device_info()
+    vorher = hardware._DEVICES[KLASSE]
+    erster = MockConfigEntry(domain=DOMAIN, data={})
+    erster.add_to_hass(hass)
+    with patch.object(hass.config_entries, "async_schedule_reload", side_effect=RuntimeError):
+        assert not await hass.config_entries.async_setup(erster.entry_id)
+    assert erster.state is ConfigEntryState.SETUP_ERROR
+    assert await hass.config_entries.async_remove(erster.entry_id)
+    zweiter = MockConfigEntry(domain=DOMAIN, data={})
+    zweiter.add_to_hass(hass)
+    with patch.object(hass.config_entries, "async_schedule_reload"):
+        assert await hass.config_entries.async_setup(zweiter.entry_id)
+        assert LifeSpan.DUST_BAG in hardware._DEVICES[KLASSE].capabilities.life_span.types
+        assert await hass.config_entries.async_remove(zweiter.entry_id)
+        await hass.async_block_till_done()
+    assert hardware._DEVICES[KLASSE] is vorher

@@ -139,6 +139,12 @@ STATIONSAKTIONEN: dict[str, tuple[str, ...]] = {
 # Vergleichsmodell; die Minutenwerte (10/15/25) sind ungeprueft.
 ENTLEERUNG_FREQUENZEN = ("AUTO", "SMART")
 
+# Urzustaende der Profile, MODULWEIT und nicht am Eintrag. Scheitert ein Setup, laeuft
+# async_unload_entry nicht, das Profil bleibt erweitert. Laege der Urzustand nur am Eintrag,
+# saehe der naechste Versuch das erweiterte Profil als Urzustand und setzte es beim Entfernen
+# wieder ein. Geleert wird erst, wenn _zuruecksetzen den Urzustand zurueckgeschrieben hat.
+_URZUSTAENDE: dict[str, Any] = {}
+
 CONFIG_SCHEMA = vol.Schema({DOMAIN: vol.Schema({}, extra=vol.ALLOW_EXTRA)}, extra=vol.ALLOW_EXTRA)
 
 
@@ -286,7 +292,7 @@ def _wiederherstellen(erweitert: dict[str, Any]) -> list[str]:
 
 
 def _zuruecksetzen(originale: dict[str, Any]) -> None:
-    """Profile in den Urzustand bringen. Laeuft im Executor."""
+    """Profile in den Urzustand bringen und die gemerkten Urzustaende leeren. Laeuft im Executor."""
     from deebot_client import hardware
 
     speicher: dict[str, Any] | None = getattr(hardware, "_DEVICES", None)
@@ -297,17 +303,24 @@ def _zuruecksetzen(originale: dict[str, Any]) -> None:
             speicher.pop(klasse, None)
         else:
             speicher[klasse] = urzustand
+    originale.clear()
 
 
 async def _ecovacs_neu_laden(hass: HomeAssistant) -> None:
-    """Geladene Ecovacs-Eintraege neu laden, damit das Profil greift."""
+    """Geladene Ecovacs-Eintraege neu laden, damit das Profil greift.
+
+    Nur einplanen, nicht abwarten: async_reload kann werfen (UnknownEntry,
+    OperationNotAllowed), etwa wenn ein zweites Ecovacs-Konto gerade entfernt
+    wird. Das liesse sonst den eigenen Eintrag in SETUP_ERROR enden, waehrend
+    das Profil erweitert bleibt. Ein eingeplantes Neuladen scheitert fuer sich.
+    """
     for eintrag in hass.config_entries.async_entries("ecovacs"):
         if eintrag.state is ConfigEntryState.LOADED:
             _LOGGER.info(
                 "Lade Ecovacs-Eintrag %s neu, damit das geaenderte Profil greift",
                 eintrag.title,
             )
-            await hass.config_entries.async_reload(eintrag.entry_id)
+            hass.config_entries.async_schedule_reload(eintrag.entry_id)
 
 
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
@@ -334,7 +347,7 @@ async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Profile erweitern, bevor die Ecovacs-Integration sie abruft."""
-    originale: dict[str, Any] = {}
+    originale = _URZUSTAENDE
     erweitert: dict[str, Any] = {}
     # Neben den Urzustaenden wird auch der Abmelder des Start-Zuhoerers
     # verwahrt - siehe die vierte Falle in async_unload_entry.
