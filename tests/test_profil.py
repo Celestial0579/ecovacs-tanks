@@ -188,6 +188,9 @@ async def test_neuladen_wird_nur_eingeplant(hass: HomeAssistant) -> None:
         assert await hass.config_entries.async_remove(eintrag.entry_id)
         await hass.async_block_till_done()
     assert hardware._DEVICES[KLASSE] is vorher
+    # Die Testhilfe entlädt beim Aufräumen jeden geladenen Eintrag und importierte dafür das echte
+    # ecovacs samt py-sucks, das hier nicht installiert ist.
+    ecovacs.mock_state(hass, ConfigEntryState.NOT_LOADED)
 
 
 async def test_urzustand_nach_gescheitertem_setup(hass: HomeAssistant) -> None:
@@ -210,6 +213,7 @@ async def test_urzustand_nach_gescheitertem_setup(hass: HomeAssistant) -> None:
         assert await hass.config_entries.async_remove(zweiter.entry_id)
         await hass.async_block_till_done()
     assert hardware._DEVICES[KLASSE] is vorher
+    ecovacs.mock_state(hass, ConfigEntryState.NOT_LOADED)
 
 
 async def test_warnung_wenn_der_eingriff_nicht_greift(hass: HomeAssistant, caplog: pytest.LogCaptureFixture) -> None:
